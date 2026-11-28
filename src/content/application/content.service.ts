@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { empty, forkJoin, from, Observable, of } from 'rxjs';
 import { catchError, filter, flatMap, map, mergeMap, tap } from 'rxjs/operators';
-import { Repository } from 'typeorm';
+import { Between, Repository } from 'typeorm';
 import { YoutubeFeed } from '../../core/configuration/pubsubhub/youtube-feed';
 import { Page } from '../../core/page';
 import { RequestedPageValueType } from '../../core/page-number.value-type';
@@ -14,6 +14,7 @@ import { MetaMediaService } from '../../meta-media/meta-media.service';
 import { Post } from '../../models/post';
 import { NotificationService } from '../../providers/notification-service';
 import { PostService } from '../../providers/post-service';
+import { isQuietHours, lastQuietWindow, parisTimeToDate } from '../../providers/quiet-hours';
 import { Content } from '../domain/content.entity';
 import { YoutubeService } from './youtube/youtube.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -39,38 +40,25 @@ export class ContentService {
   ) {}
 
   /**
-   * Cette method permet d'envoyer une notification basé sur un contenu
-   * @param content Le contenu utilisé pour créer la notification
+   * Notification d'une nouvelle vidéo (FCM + web push).
+   * Pendant la plage silencieuse (22h-8h Paris), rien n'est envoyé : le cron de
+   * 8h (`sendQuietHoursDeferredNotifications`) s'en charge.
    */
   sendVideoNotification(content: Content) {
-    const messages = NotificationService.createMessage(
-      'Nouvelle vidéo de ' + content.metaMedia.title,
-      content.title,
-      content.metaMedia.key,
-      content.id.toString(),
-      undefined,
-      content.image?.url,
-    );
-
-    this.notificationService.sendMessage(messages);
-
-    // Web push (PWA) en plus de FCM : diffusion globale aux abonnés navigateur.
-    // Découplé via event (listener dans PushModule) pour éviter un couplage dur.
-    this.eventEmitter.emit('webpush.broadcast', {
-      title: 'Nouvelle vidéo de ' + content.metaMedia.title,
-      body: FormatService.stripTags(content.title),
-      key: content.metaMedia.key,
-      id: content.id,
-      image: content.image?.url,
-    });
+    if (this.deferDuringQuietHours(content.contentId)) {
+      return;
+    }
+    this.dispatchVideoNotification(content);
   }
 
   sendPostNotification(post: Post) {
-    const message = post.toNotification();
-    this.notificationService.sendMessage(message);
+    if (this.deferDuringQuietHours(String(post.id))) {
+      return;
+    }
+    this.notificationService.sendMessage(post.toNotification());
 
     if (post.metaMedia) {
-      this.eventEmitter.emit('webpush.broadcast', {
+      this.emitWebPush({
         title: 'Nouvel article par ' + post.metaMedia.title,
         body: FormatService.stripTags(post.getTitle()),
         key: post.metaMedia.key,
@@ -78,6 +66,130 @@ export class ContentService {
         image: post.image?.url,
       });
     }
+  }
+
+  /**
+   * Cron de 8h (Paris) : envoie les notifications des contenus publiés pendant
+   * la plage silencieuse qui vient de se terminer. Sans état en mémoire, donc
+   * insensible aux redémarrages. Les articles WordPress stockent `publishedAt`
+   * en heure murale de Paris (champ `date` de WordPress), les vidéos en UTC :
+   * d'où deux requêtes.
+   */
+  async sendQuietHoursDeferredNotifications(now: Date = new Date()): Promise<void> {
+    const window = lastQuietWindow(now);
+    const lastMs = (d: Date) => new Date(d.getTime() - 1);
+    const relations = { metaMedia: true, image: true };
+    const [articles, videos] = await Promise.all([
+      this.contentRepository.find({
+        relations,
+        where: {
+          contentType: MetaMediaType.WORDPRESS,
+          publishedAt: Between(window.wallClockStart, lastMs(window.wallClockEnd)),
+        },
+      }),
+      this.contentRepository.find({
+        relations,
+        where: {
+          contentType: MetaMediaType.YOUTUBE,
+          publishedAt: Between(window.start, lastMs(window.end)),
+        },
+      }),
+    ]);
+
+    // Les plus récents d'abord, et pas plus que le plafond d'un lot.
+    const toSend = [...articles, ...videos]
+      .filter(c => c.metaMedia != null)
+      .sort((a, b) => this.publishedInstant(b) - this.publishedInstant(a))
+      .slice(0, ContentService.MAX_NOTIFICATIONS_PER_BATCH);
+
+    this.logger.log(
+      `Quiet hours - ${articles.length + videos.length} contenu(s) publié(s) pendant la nuit, ${toSend.length} notifié(s)`,
+    );
+
+    for (const content of toSend) {
+      if (content.contentType === MetaMediaType.YOUTUBE) {
+        this.dispatchVideoNotification(content);
+      } else {
+        this.dispatchArticleNotification(content);
+      }
+    }
+  }
+
+  /** Instant réel de publication (les articles WordPress sont en heure murale de Paris). */
+  private publishedInstant(content: Content): number {
+    const date = new Date(content.publishedAt);
+    if (content.contentType !== MetaMediaType.WORDPRESS) {
+      return date.getTime();
+    }
+    return parisTimeToDate(
+      date.getUTCFullYear(),
+      date.getUTCMonth() + 1,
+      date.getUTCDate(),
+      date.getUTCHours(),
+    ).getTime() + (date.getUTCMinutes() * 60 + date.getUTCSeconds()) * 1000;
+  }
+
+  private deferDuringQuietHours(contentId: string): boolean {
+    if (!isQuietHours(new Date())) {
+      return false;
+    }
+    this.logger.log(`Quiet hours - notification de ${contentId} reportée à 8h`);
+    return true;
+  }
+
+  private dispatchVideoNotification(content: Content) {
+    const title = 'Nouvelle vidéo de ' + content.metaMedia.title;
+    this.notificationService.sendMessage(
+      NotificationService.createMessage(
+        title,
+        content.title,
+        content.metaMedia.key,
+        content.id.toString(),
+        undefined,
+        content.image?.url,
+      ),
+    );
+    this.emitWebPush({
+      title,
+      body: FormatService.stripTags(content.title),
+      key: content.metaMedia.key,
+      id: content.id,
+      image: content.image?.url,
+    });
+  }
+
+  /**
+   * Notification d'article reconstruite depuis le Content (cron de 8h). Même
+   * forme que `Post.toNotification` (id = id WordPress), sans le filtrage par
+   * catégorie : les catégories ne sont pas stockées en base.
+   */
+  private dispatchArticleNotification(content: Content) {
+    const title = 'Nouvel article par ' + content.metaMedia.title;
+    this.notificationService.sendMessage(
+      NotificationService.createMessage(
+        title,
+        content.title,
+        content.metaMedia.key,
+        content.contentId,
+        undefined,
+        content.image?.url,
+      ),
+    );
+    this.emitWebPush({
+      title,
+      body: FormatService.stripTags(content.title),
+      key: content.metaMedia.key,
+      id: content.contentId,
+      image: content.image?.url,
+    });
+  }
+
+  /**
+   * Web push (PWA) en plus de FCM. Découplé via event (listener dans
+   * PushModule) pour éviter un couplage dur.
+   */
+  private emitWebPush(payload: { title: string; body: string; key: string; id: string | number; image?: string }) {
+    this.eventEmitter.emit('webpush.broadcast', payload);
   }
 
   /**
