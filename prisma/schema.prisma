@@ -30,6 +30,9 @@ model Content {
   /// Date d'ingestion dans Athena (et non de publication par le média) :
   /// pilote le report des notifications pendant la plage silencieuse.
   createdAt         DateTime                 @default(now()) @db.Timestamp(6)
+  /// Catégories WordPress du post (ids), pour les conditions FCM d'exclusion
+  /// par catégorie des notifications envoyées à 8h02. null = inconnues.
+  categories        Int[]
   metaMediaId       Int?
   imageId           Int?                     @unique(map: "REL_cd03caa6e34f3c76d9f1039353")
   audioId           Int?                     @unique(map: "REL_b61086a972af81f27dae9cb889")

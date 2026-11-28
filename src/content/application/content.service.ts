@@ -145,8 +145,9 @@ export class ContentService {
 
   /**
    * Notification d'article reconstruite depuis le Content (cron de 8h02). Même
-   * forme que `Post.toNotification` (id = id WordPress), SANS les conditions
-   * d'exclusion par catégorie : les catégories ne sont pas stockées en base.
+   * forme et mêmes conditions de catégorie que `Post.toNotification`
+   * (id = id WordPress). Contenu ingéré avant le stockage des catégories :
+   * topic du média seul, comme avant.
    */
   private dispatchArticleNotification(content: Content) {
     const title = 'Nouvel article par ' + content.metaMedia.title;
@@ -156,7 +157,7 @@ export class ContentService {
         content.title,
         content.metaMedia.key,
         content.contentId,
-        undefined,
+        NotificationService.conditionsForArticle(content.metaMedia.key, content.categories),
         content.image?.url,
       ),
     );

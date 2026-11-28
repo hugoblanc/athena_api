@@ -92,6 +92,26 @@ describe('ContentService - plage silencieuse', () => {
     expect(eventEmitter.emit).toHaveBeenCalledWith('webpush.broadcast', expect.objectContaining({ id: '44542' }));
   });
 
+  it('la reprise de 8h02 garde les conditions de catégorie de l\'article', async () => {
+    const withCategories = new Content({
+      id: 2, contentId: '44600', contentType: MetaMediaType.WORDPRESS, title: 'Avec catégories',
+      categories: [12], metaMedia: bonpote,
+    });
+    const legacy = new Content({
+      id: 1, contentId: '44500', contentType: MetaMediaType.WORDPRESS, title: 'Ingéré avant la migration',
+      categories: null, metaMedia: bonpote,
+    });
+    repository.find.mockResolvedValue([withCategories, legacy]);
+
+    await service.sendQuietHoursDeferredNotifications(new Date('2026-11-28T07:02:30Z'));
+
+    const conditions = notificationService.sendMessage.mock.calls.map(([messages]) => messages[0].condition);
+    expect(conditions).toEqual([
+      '\'bonpote\' in topics  && !(\'bonpote-12\' in topics)',
+      '\'bonpote\' in topics ',
+    ]);
+  });
+
   it('le cron de 8h02 n\'envoie pas plus de 5 notifications', async () => {
     const many = [1, 2, 3, 4, 5, 6, 7].map(id => new Content({
       id, contentId: String(id), contentType: MetaMediaType.WORDPRESS, title: 'A' + id, metaMedia: bonpote,
