@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { empty, forkJoin, from, Observable, of } from 'rxjs';
 import { catchError, filter, flatMap, map, mergeMap, tap } from 'rxjs/operators';
-import { Between, Repository } from 'typeorm';
+import { Between, MoreThanOrEqual, Repository } from 'typeorm';
 import { YoutubeFeed } from '../../core/configuration/pubsubhub/youtube-feed';
 import { Page } from '../../core/page';
 import { RequestedPageValueType } from '../../core/page-number.value-type';
@@ -14,7 +14,7 @@ import { MetaMediaService } from '../../meta-media/meta-media.service';
 import { Post } from '../../models/post';
 import { NotificationService } from '../../providers/notification-service';
 import { PostService } from '../../providers/post-service';
-import { isQuietHours, lastQuietWindow, parisTimeToDate } from '../../providers/quiet-hours';
+import { isQuietHours, lastQuietWindow } from '../../providers/quiet-hours';
 import { Content } from '../domain/content.entity';
 import { YoutubeService } from './youtube/youtube.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -27,6 +27,8 @@ export class ContentService {
   static readonly VIDEO_NOTIFICATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
   /** Au-delà, on considère que c'est un rattrapage de masse et on ne notifie pas (même règle que WordPress). */
   static readonly MAX_NOTIFICATIONS_PER_BATCH = 5;
+  /** Reprise de 8h02 : un contenu publié plus de 24 h avant la plage n'est pas repris. */
+  static readonly QUIET_HOURS_MAX_PUBLICATION_AGE_MS = 24 * 60 * 60 * 1000;
 
   private readonly logger = new Logger(ContentService.name);
   constructor(
@@ -41,18 +43,20 @@ export class ContentService {
 
   /**
    * Notification d'une nouvelle vidéo (FCM + web push).
-   * Pendant la plage silencieuse (22h-8h02 Paris), rien n'est envoyé : le cron de
-   * 8h02 (`sendQuietHoursDeferredNotifications`) s'en charge.
+   * Si le contenu a été INGÉRÉ pendant la plage silencieuse (22h-8h02 Paris),
+   * rien n'est envoyé : le cron de 8h02 (`sendQuietHoursDeferredNotifications`)
+   * s'en charge, avec le même critère (`content.createdAt`).
    */
   sendVideoNotification(content: Content) {
-    if (this.deferDuringQuietHours(content.contentId)) {
+    if (this.deferDuringQuietHours(content.contentId, content.createdAt)) {
       return;
     }
     this.dispatchVideoNotification(content);
   }
 
-  sendPostNotification(post: Post) {
-    if (this.deferDuringQuietHours(String(post.id))) {
+  /** @param ingestedAt `createdAt` du contenu sauvegardé pour ce post. */
+  sendPostNotification(post: Post, ingestedAt?: Date) {
+    if (this.deferDuringQuietHours(String(post.id), ingestedAt)) {
       return;
     }
     this.notificationService.sendMessage(post.toNotification());
@@ -69,56 +73,36 @@ export class ContentService {
   }
 
   /**
-   * Cron de 8h02 (Paris) : envoie les notifications des contenus publiés pendant
-   * la plage silencieuse qui vient de se terminer. Sans état en mémoire, donc
-   * insensible aux redémarrages. Les articles WordPress stockent `publishedAt`
-   * en heure murale de Paris (champ `date` de WordPress), les vidéos en UTC :
-   * d'où deux requêtes.
+   * Cron de 8h02 (Paris) : envoie les notifications des contenus INGÉRÉS
+   * pendant la plage silencieuse qui vient de se terminer, critère identique
+   * au report (`createdAt`) : ni perte ni doublon. Sans état en mémoire, donc
+   * insensible aux redémarrages.
    *
-   * Limites connues (pas de migration pour l'instant) :
-   * - Perte : le report se décide sur l'heure d'INGESTION, la reprise choisit
-   *   sur l'heure de PUBLICATION. Un contenu publié juste avant 22h mais
-   *   ingéré après (jusqu'à 5 min pour WordPress, 10 min pour YouTube) ou un
-   *   article antidaté est reporté puis jamais repris : il n'est pas notifié.
-   *   Correction propre : une colonne `content.createdAt` (date d'ingestion,
-   *   `default now()`), migration à générer par Hugo, et choisir ici les
-   *   contenus ingérés pendant la fenêtre (plus besoin des deux requêtes).
-   * - Catégories : la reprise envoie sur le seul topic du média, sans les
-   *   conditions FCM qui excluent les catégories dont l'utilisateur natif
-   *   s'est désabonné (`Post.toNotification`), car les catégories ne sont pas
-   *   stockées en base. Un désabonné d'une catégorie peut donc recevoir à 8h
-   *   un article de cette catégorie publié la nuit.
-   * - Au-delà de 5 contenus dans la nuit, seuls les 5 plus récents partent.
+   * Garde-fou `publishedAt` : la migration qui a ajouté `createdAt` l'a rempli
+   * avec la date de migration pour tout l'historique. Si elle tourne la nuit,
+   * on ne renvoie pas les anciens contenus : seuls ceux publiés dans les 24 h
+   * avant la plage sont repris.
+   * Au-delà de 5 contenus dans la nuit, seuls les 5 derniers ingérés partent.
    */
   async sendQuietHoursDeferredNotifications(now: Date = new Date()): Promise<void> {
     const window = lastQuietWindow(now);
-    const lastMs = (d: Date) => new Date(d.getTime() - 1);
-    const relations = { metaMedia: true, image: true };
-    const [articles, videos] = await Promise.all([
-      this.contentRepository.find({
-        relations,
-        where: {
-          contentType: MetaMediaType.WORDPRESS,
-          publishedAt: Between(window.wallClockStart, lastMs(window.wallClockEnd)),
-        },
-      }),
-      this.contentRepository.find({
-        relations,
-        where: {
-          contentType: MetaMediaType.YOUTUBE,
-          publishedAt: Between(window.start, lastMs(window.end)),
-        },
-      }),
-    ]);
+    const contents = await this.contentRepository.find({
+      relations: { metaMedia: true, image: true },
+      where: {
+        createdAt: Between(window.start, new Date(window.end.getTime() - 1)),
+        publishedAt: MoreThanOrEqual(
+          new Date(window.start.getTime() - ContentService.QUIET_HOURS_MAX_PUBLICATION_AGE_MS),
+        ),
+      },
+      order: { id: 'DESC' },
+    });
 
-    // Les plus récents d'abord, et pas plus que le plafond d'un lot.
-    const toSend = [...articles, ...videos]
+    const toSend = contents
       .filter(c => c.metaMedia != null)
-      .sort((a, b) => this.publishedInstant(b) - this.publishedInstant(a))
       .slice(0, ContentService.MAX_NOTIFICATIONS_PER_BATCH);
 
     this.logger.log(
-      `Quiet hours - ${articles.length + videos.length} contenu(s) publié(s) pendant la nuit, ${toSend.length} notifié(s)`,
+      `Quiet hours - ${contents.length} contenu(s) ingéré(s) pendant la nuit, ${toSend.length} notifié(s)`,
     );
 
     for (const content of toSend) {
@@ -130,22 +114,8 @@ export class ContentService {
     }
   }
 
-  /** Instant réel de publication (les articles WordPress sont en heure murale de Paris). */
-  private publishedInstant(content: Content): number {
-    const date = new Date(content.publishedAt);
-    if (content.contentType !== MetaMediaType.WORDPRESS) {
-      return date.getTime();
-    }
-    return parisTimeToDate(
-      date.getUTCFullYear(),
-      date.getUTCMonth() + 1,
-      date.getUTCDate(),
-      date.getUTCHours(),
-    ).getTime() + (date.getUTCMinutes() * 60 + date.getUTCSeconds()) * 1000;
-  }
-
-  private deferDuringQuietHours(contentId: string): boolean {
-    if (!isQuietHours(new Date())) {
+  private deferDuringQuietHours(contentId: string, ingestedAt?: Date): boolean {
+    if (!isQuietHours(ingestedAt ?? new Date())) {
       return false;
     }
     this.logger.log(`Quiet hours - notification de ${contentId} reportée à 8h02`);
@@ -176,8 +146,7 @@ export class ContentService {
   /**
    * Notification d'article reconstruite depuis le Content (cron de 8h02). Même
    * forme que `Post.toNotification` (id = id WordPress), SANS les conditions
-   * d'exclusion par catégorie : les catégories ne sont pas stockées en base
-   * (limite documentée sur `sendQuietHoursDeferredNotifications`).
+   * d'exclusion par catégorie : les catégories ne sont pas stockées en base.
    */
   private dispatchArticleNotification(content: Content) {
     const title = 'Nouvel article par ' + content.metaMedia.title;
@@ -552,7 +521,9 @@ export class ContentService {
     postContents: { content: Content; post: Post }[],
   ): void {
     if (postContents.length < ContentService.MAX_NOTIFICATIONS_PER_BATCH) {
-      postContents.forEach(pC => this.sendPostNotification(pC.post));
+      postContents.forEach(pC =>
+        this.sendPostNotification(pC.post, pC.content.createdAt),
+      );
     }
 
     const ids = postContents.map(pC => pC.content.id);

@@ -26,16 +26,14 @@ describe('quiet hours (22h-8h02 Europe/Paris)', () => {
     expect(parisTimeToDate(2026, 12, 0, 22).toISOString()).toBe('2026-11-30T21:00:00.000Z');
   });
 
-  it('le cron de reprise tourne à 8h02, comme la fin de la plage', () => {
-    expect(QUIET_FLUSH_CRON).toBe('0 2 8 * * *');
+  it('le cron de reprise tourne à 8h02 (et 30 s), après la fin de la plage', () => {
+    expect(QUIET_FLUSH_CRON).toBe('30 2 8 * * *');
   });
 
   it('fenêtre de la nuit passée, appelée par le cron de 8h02', () => {
     const w = lastQuietWindow(new Date('2026-11-28T07:02:00Z'));
     expect(w.start.toISOString()).toBe('2026-11-27T21:00:00.000Z');
     expect(w.end.toISOString()).toBe('2026-11-28T07:02:00.000Z');
-    expect(w.wallClockStart.toISOString()).toBe('2026-11-27T22:00:00.000Z');
-    expect(w.wallClockEnd.toISOString()).toBe('2026-11-28T08:02:00.000Z');
   });
 
   it('avant 8h02, renvoie la plage de la nuit d\'avant (déjà terminée)', () => {

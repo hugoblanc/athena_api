@@ -4,18 +4,23 @@
  * envoie les notifications des contenus publiés pendant la nuit.
  * Calculs en Europe/Paris via Intl, donc corrects aux changements d'heure.
  *
- * Pourquoi 8h02 et pas 8h : les pollings WordPress (5 min) et YouTube (10 min)
- * tournent aussi à 8h00. La plage et la reprise finissent au même instant
- * (8h02) : tout contenu dont l'envoi a été reporté a été sauvé avant la
- * requête de reprise, et tout contenu envoyé en direct l'a été après elle.
- * Ni perte ni doublon autour de 8h.
+ * Le report et la reprise utilisent le même critère, l'heure d'INGESTION
+ * (`content.createdAt`) : un contenu ingéré dans la plage est reporté puis
+ * repris, un contenu ingéré hors plage part tout de suite. Ni perte ni doublon,
+ * y compris pour un contenu publié avant 22h mais ingéré après.
+ * La plage finit à 8h02 plutôt qu'à 8h pour que les pollings de 8h00 tombent
+ * franchement dedans.
  */
 export const QUIET_HOURS_TIMEZONE = 'Europe/Paris';
 export const QUIET_START_HOUR = 22;
 export const QUIET_END_HOUR = 8;
 export const QUIET_END_MINUTE = 2;
-/** Expression du cron de reprise, à garder alignée sur QUIET_END_HOUR / QUIET_END_MINUTE. */
-export const QUIET_FLUSH_CRON = '0 2 8 * * *';
+/**
+ * Expression du cron de reprise : 8h02 et 30 s. Les 30 s laissent se terminer
+ * les insertions commencées juste avant 8h02, dont `createdAt` (heure de début
+ * de transaction) tombe encore dans la plage.
+ */
+export const QUIET_FLUSH_CRON = '30 2 8 * * *';
 
 interface WallClock {
   year: number;
@@ -87,17 +92,13 @@ export interface QuietWindow {
   start: Date;
   /** Instant de fin (8h02 Paris), exclu. */
   end: Date;
-  /** Mêmes bornes en heure murale de Paris lue comme UTC (format de `publishedAt` des articles WordPress). */
-  wallClockStart: Date;
-  wallClockEnd: Date;
 }
 
 /**
  * Dernière plage silencieuse terminée à `now` ou avant (celle de la nuit passée).
- *
- * Les bornes `wallClock*` supposent que le process Node tourne en UTC (cas du
- * conteneur de prod) : TypeORM lit et écrit les `timestamp without time zone`
- * dans le fuseau du process.
+ * Comparée à `content.createdAt`, rempli par Postgres en UTC : le process Node
+ * doit tourner en UTC (cas du conteneur de prod), car TypeORM lit et écrit les
+ * `timestamp without time zone` dans le fuseau du process.
  */
 export function lastQuietWindow(now: Date): QuietWindow {
   const { year, month, day } = parisWallClock(now);
@@ -108,7 +109,5 @@ export function lastQuietWindow(now: Date): QuietWindow {
   return {
     start: parisTimeToDate(year, month, endDay - 1, QUIET_START_HOUR),
     end: parisTimeToDate(year, month, endDay, QUIET_END_HOUR, QUIET_END_MINUTE),
-    wallClockStart: new Date(Date.UTC(year, month - 1, endDay - 1, QUIET_START_HOUR)),
-    wallClockEnd: new Date(Date.UTC(year, month - 1, endDay, QUIET_END_HOUR, QUIET_END_MINUTE)),
   };
 }
