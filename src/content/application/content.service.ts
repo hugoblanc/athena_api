@@ -22,6 +22,10 @@ import { PostsCreatedEvent } from './events/posts-created.event';
 @Injectable()
 export class ContentService {
   private static PAGER_SIZE = 10;
+  /** Une vidéo plus ancienne n'est pas notifiée (rattrapage du flux au premier passage). */
+  static readonly VIDEO_NOTIFICATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  /** Au-delà, on considère que c'est un rattrapage de masse et on ne notifie pas (même règle que WordPress). */
+  static readonly MAX_NOTIFICATIONS_PER_BATCH = 5;
 
   private readonly logger = new Logger(ContentService.name);
   constructor(
@@ -126,7 +130,7 @@ export class ContentService {
             break;
           default:
             this.logger.error(
-              "Ce type de meta media n'est pas géré par la méthode d'initialisation",
+              'Ce type de meta media n\'est pas géré par la méthode d\'initialisation',
             );
             break;
         }
@@ -158,7 +162,7 @@ export class ContentService {
           return of([]);
         }),
       )
-      .subscribe((postContents: Array<{ content: Content; post: Post }>) => {
+      .subscribe((postContents: { content: Content; post: Post }[]) => {
         if (postContents.length > 0) {
           this.logger.log('Polling - success');
           postContents.forEach(pC =>
@@ -168,6 +172,62 @@ export class ContentService {
           this.logger.log('Polling - success - No content');
         }
       });
+  }
+
+  /**
+   * Ingestion YouTube par polling du flux Atom public de chaque chaîne.
+   * Déduplication par `contentId` (id de vidéo), puis même notification que le
+   * chemin PubSubHubbub (`sendVideoNotification` : FCM + web push).
+   */
+  public async pollingYoutubeContent(): Promise<void> {
+    const metaMedias = await this.metaMediaService.findByType(
+      MetaMediaType.YOUTUBE,
+    );
+
+    for (const metaMedia of metaMedias) {
+      try {
+        const contents = await this.youtubeService.getLatestContentFromAtomFeed(
+          metaMedia,
+        );
+        const created = await this.saveNewContents(contents);
+        const toNotify = ContentService.selectVideosToNotify(created, new Date());
+        toNotify.forEach(content => this.sendVideoNotification(content));
+        this.logger.log(
+          `Youtube polling - ${metaMedia.key}: ${created.length} nouvelle(s) vidéo(s), ${toNotify.length} notifiée(s)`,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Youtube polling failed for metaMedia: ${metaMedia.key}`,
+          error?.message,
+        );
+      }
+    }
+  }
+
+  /** Sauvegarde uniquement les contenus absents en base (dédup par contentId). */
+  async saveNewContents(contents: Content[]): Promise<Content[]> {
+    const created: Content[] = [];
+    for (const content of contents) {
+      const existing = await this.findByContentId(content.contentId);
+      if (existing == null) {
+        created.push(await this.save(content));
+      }
+    }
+    return created;
+  }
+
+  /**
+   * Vidéos à notifier parmi celles qui viennent d'être créées : seulement les
+   * récentes (le flux contient les 15 dernières vidéos), et rien si le lot est
+   * un rattrapage de masse.
+   */
+  static selectVideosToNotify(created: Content[], now: Date): Content[] {
+    const fresh = created.filter(
+      c =>
+        now.getTime() - new Date(c.publishedAt).getTime() <=
+        ContentService.VIDEO_NOTIFICATION_MAX_AGE_MS,
+    );
+    return fresh.length < ContentService.MAX_NOTIFICATIONS_PER_BATCH ? fresh : [];
   }
 
   public async dealWithAtomFeed(feed: YoutubeFeed) {
@@ -348,8 +408,8 @@ export class ContentService {
     // Conversion de la promise en observable
     return from(this.findByContentId(post.id.toString())).pipe(
       // SI non on le sauvegarde après conversion du post en content
-      mergeMap(content => {
-        if (content == null) {
+      mergeMap(existing => {
+        if (existing == null) {
           return from(
             this.save(this.postService.convertPostToContent(post)),
           ).pipe(map((content: Content) => ({ content, post })));
@@ -363,8 +423,7 @@ export class ContentService {
   private postCreationSideEffects(
     postContents: { content: Content; post: Post }[],
   ): void {
-    const max_notification_to_send = 5;
-    if (postContents.length < max_notification_to_send) {
+    if (postContents.length < ContentService.MAX_NOTIFICATIONS_PER_BATCH) {
       postContents.forEach(pC => this.sendPostNotification(pC.post));
     }
 

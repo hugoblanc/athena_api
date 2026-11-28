@@ -12,4 +12,10 @@ export class CronService {
   async cronJob() {
     this.contentService.pollingContent();
   }
+
+  /** Vidéos YouTube : polling du flux Atom (le push PubSubHubbub ne reçoit plus rien). */
+  @Cron('0 */10 * * * *')
+  async youtubeCronJob() {
+    await this.contentService.pollingYoutubeContent();
+  }
 }
