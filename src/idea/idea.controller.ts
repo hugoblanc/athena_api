@@ -29,14 +29,17 @@ import { IdeaService } from './idea.service';
  * si un Bearer Firebase valide est fourni, l'utilisateur est dédupliqué côté
  * serveur, sinon on utilise l'entête `X-Anon-Key`.
  */
-/** Anti-spam : 5 idées par heure et par IP. */
+/**
+ * Rate limit uniquement sur les écritures (création, votes). Les lectures ne
+ * sont pas limitées : la PWA les fait en SSR depuis une seule IP.
+ * Anti-spam : 5 idées par heure et par IP.
+ */
 const CREATE_LIMIT = { limit: 5, windowMs: 60 * 60_000 };
 /** Votes : 30 par minute et par IP (assez pour parcourir la liste, pas pour un script). */
 const VOTE_LIMIT = { limit: 30, windowMs: 60_000 };
 
 @Controller('issues')
 @OptionalAuth()
-@UseGuards(IpRateLimitGuard)
 export class IdeaController {
   private readonly logger = new Logger(IdeaController.name);
 
@@ -65,12 +68,14 @@ export class IdeaController {
   }
 
   @Post()
+  @UseGuards(IpRateLimitGuard)
   @RateLimit(CREATE_LIMIT)
   create(@Body() dto: CreateIdeaDto, @CurrentUser() user?: User) {
     return this.ideaService.create(dto, user?.id);
   }
 
   @Post(':id/clap')
+  @UseGuards(IpRateLimitGuard)
   @RateLimit(VOTE_LIMIT)
   clap(
     @Param('id', ParseIntPipe) id: number,
@@ -81,6 +86,7 @@ export class IdeaController {
   }
 
   @Delete(':id/clap')
+  @UseGuards(IpRateLimitGuard)
   @RateLimit(VOTE_LIMIT)
   unclap(
     @Param('id', ParseIntPipe) id: number,
@@ -95,12 +101,14 @@ export class IdeaController {
    * le clap étant anonyme) : le service lève 401 sans utilisateur identifié.
    */
   @Post(':id/downvote')
+  @UseGuards(IpRateLimitGuard)
   @RateLimit(VOTE_LIMIT)
   downvote(@Param('id', ParseIntPipe) id: number, @CurrentUser() user?: User) {
     return this.ideaService.downvote(id, { userId: user?.id });
   }
 
   @Delete(':id/downvote')
+  @UseGuards(IpRateLimitGuard)
   @RateLimit(VOTE_LIMIT)
   undownvote(
     @Param('id', ParseIntPipe) id: number,
