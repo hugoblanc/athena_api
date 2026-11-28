@@ -18,9 +18,10 @@ export class ContentOriginalUrlFactory {
   /**
    * URL de l'article sur le site du média. Ne lève jamais : si l'API WordPress
    * échoue (403 Cloudflare, 410, certificat expiré) ou dépasse le timeout, on
-   * renvoie un lien de repli.
+   * renvoie un lien de repli. `null` seulement si le média n'a pas d'URL en
+   * base (aucun cas en prod) : les clients PWA testent déjà `originalUrl`.
    */
-  async getOriginalUrl(): Promise<string> {
+  async getOriginalUrl(): Promise<string | null> {
     if (this.content.isVideo) {
       return new YoutubeVideoUrl(this.content.contentId).url;
     }

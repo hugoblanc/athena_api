@@ -1,7 +1,8 @@
 export interface ShareableContentResponse {
   image: ShareableContentImage;
   title: string;
-  originalUrl: string;
+  /** null si le média n'a pas d'URL connue (cf. ContentOriginalUrlFactory). */
+  originalUrl: string | null;
   /** Titre du média source (ex. « Le Média », « Blast »). */
   mediaTitle: string;
   /** Type du média source (YOUTUBE | WORDPRESS). */
