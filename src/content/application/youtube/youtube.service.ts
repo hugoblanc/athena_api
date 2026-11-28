@@ -19,6 +19,8 @@ export class YoutubeService {
   /** Flux Atom public des 15 dernières vidéos d'une chaîne : sans clé ni quota. */
   private static ATOM_FEED_URL = 'https://www.youtube.com/feeds/videos.xml';
   private static ATOM_FEED_TIMEOUT_MS = 10_000;
+  /** Un flux de 15 vidéos pèse environ 40 Ko : 2 Mo borne largement une réponse anormale. */
+  private static ATOM_FEED_MAX_BYTES = 2 * 1024 * 1024;
   private readonly logger = new Logger(YoutubeService.name);
   private htmlEntities = new AllHtmlEntities();
 
@@ -161,6 +163,7 @@ export class YoutubeService {
         params: { channel_id: metaMedia.url },
         responseType: 'text',
         timeout: YoutubeService.ATOM_FEED_TIMEOUT_MS,
+        maxContentLength: YoutubeService.ATOM_FEED_MAX_BYTES,
       }),
     );
     const entries = await parseYoutubeAtomFeed(xml);
