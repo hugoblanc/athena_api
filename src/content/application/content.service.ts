@@ -41,8 +41,8 @@ export class ContentService {
 
   /**
    * Notification d'une nouvelle vidéo (FCM + web push).
-   * Pendant la plage silencieuse (22h-8h Paris), rien n'est envoyé : le cron de
-   * 8h (`sendQuietHoursDeferredNotifications`) s'en charge.
+   * Pendant la plage silencieuse (22h-8h02 Paris), rien n'est envoyé : le cron de
+   * 8h02 (`sendQuietHoursDeferredNotifications`) s'en charge.
    */
   sendVideoNotification(content: Content) {
     if (this.deferDuringQuietHours(content.contentId)) {
@@ -69,11 +69,26 @@ export class ContentService {
   }
 
   /**
-   * Cron de 8h (Paris) : envoie les notifications des contenus publiés pendant
+   * Cron de 8h02 (Paris) : envoie les notifications des contenus publiés pendant
    * la plage silencieuse qui vient de se terminer. Sans état en mémoire, donc
    * insensible aux redémarrages. Les articles WordPress stockent `publishedAt`
    * en heure murale de Paris (champ `date` de WordPress), les vidéos en UTC :
    * d'où deux requêtes.
+   *
+   * Limites connues (pas de migration pour l'instant) :
+   * - Perte : le report se décide sur l'heure d'INGESTION, la reprise choisit
+   *   sur l'heure de PUBLICATION. Un contenu publié juste avant 22h mais
+   *   ingéré après (jusqu'à 5 min pour WordPress, 10 min pour YouTube) ou un
+   *   article antidaté est reporté puis jamais repris : il n'est pas notifié.
+   *   Correction propre : une colonne `content.createdAt` (date d'ingestion,
+   *   `default now()`), migration à générer par Hugo, et choisir ici les
+   *   contenus ingérés pendant la fenêtre (plus besoin des deux requêtes).
+   * - Catégories : la reprise envoie sur le seul topic du média, sans les
+   *   conditions FCM qui excluent les catégories dont l'utilisateur natif
+   *   s'est désabonné (`Post.toNotification`), car les catégories ne sont pas
+   *   stockées en base. Un désabonné d'une catégorie peut donc recevoir à 8h
+   *   un article de cette catégorie publié la nuit.
+   * - Au-delà de 5 contenus dans la nuit, seuls les 5 plus récents partent.
    */
   async sendQuietHoursDeferredNotifications(now: Date = new Date()): Promise<void> {
     const window = lastQuietWindow(now);
@@ -133,7 +148,7 @@ export class ContentService {
     if (!isQuietHours(new Date())) {
       return false;
     }
-    this.logger.log(`Quiet hours - notification de ${contentId} reportée à 8h`);
+    this.logger.log(`Quiet hours - notification de ${contentId} reportée à 8h02`);
     return true;
   }
 
@@ -159,9 +174,10 @@ export class ContentService {
   }
 
   /**
-   * Notification d'article reconstruite depuis le Content (cron de 8h). Même
-   * forme que `Post.toNotification` (id = id WordPress), sans le filtrage par
-   * catégorie : les catégories ne sont pas stockées en base.
+   * Notification d'article reconstruite depuis le Content (cron de 8h02). Même
+   * forme que `Post.toNotification` (id = id WordPress), SANS les conditions
+   * d'exclusion par catégorie : les catégories ne sont pas stockées en base
+   * (limite documentée sur `sendQuietHoursDeferredNotifications`).
    */
   private dispatchArticleNotification(content: Content) {
     const title = 'Nouvel article par ' + content.metaMedia.title;
