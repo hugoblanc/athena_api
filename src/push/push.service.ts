@@ -5,6 +5,12 @@ import { PrismaService } from '../law-proposal/infrastructure/prisma.service';
 export interface WebPushSubscriptionJson {
   endpoint: string;
   keys: { p256dh: string; auth: string };
+  /**
+   * true = abonnement « tous les médias » (interrupteur des réglages, opt-in
+   * sans média). Absent ou false : l'état existant est conservé, pour qu'un
+   * « Suivre » (qui réabonne sans ce champ) ne retire pas un abonnement global.
+   */
+  global?: boolean;
 }
 
 export interface PushPayload {
@@ -61,8 +67,14 @@ export class PushService implements OnModuleInit {
         p256dh: sub.keys.p256dh,
         auth: sub.keys.auth,
         userAgent: userAgent?.slice(0, 255),
+        global: sub.global === true,
       },
-      update: { userId, p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+      update: {
+        userId,
+        p256dh: sub.keys.p256dh,
+        auth: sub.keys.auth,
+        ...(sub.global === true ? { global: true } : {}),
+      },
     });
   }
 
@@ -115,10 +127,15 @@ export class PushService implements OnModuleInit {
     return sub?.follows.map((f) => f.mediaKey) ?? [];
   }
 
-  /** Diffuse aux appareils qui SUIVENT ce média (ciblage tranche 2). */
+  /**
+   * Diffuse aux appareils qui SUIVENT ce média et aux abonnements « tous les
+   * médias » (`global`). Ne plus suivre un média ne touche pas `global`.
+   */
   async sendToMediaFollowers(mediaKey: string, payload: PushPayload) {
     const subs = await this.prisma.pushSubscription.findMany({
-      where: { follows: { some: { mediaKey } } },
+      where: {
+        OR: [{ global: true }, { follows: { some: { mediaKey } } }],
+      },
     });
     if (subs.length === 0) return;
     await this.send(subs, payload);

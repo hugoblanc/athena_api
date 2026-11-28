@@ -333,6 +333,9 @@ model PushSubscription {
   p256dh    String   @db.VarChar(255)
   auth      String   @db.VarChar(255)
   userAgent String?  @db.VarChar(255)
+  /// Abonnement « tous les médias » (interrupteur des réglages, opt-in sans
+  /// média). false = seulement les médias suivis (push_follow).
+  global    Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamp(6)
 
   user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
