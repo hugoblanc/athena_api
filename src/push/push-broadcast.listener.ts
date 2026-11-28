@@ -8,8 +8,7 @@ import { PushPayload, PushService } from './push.service';
  * pour ne pas créer de dépendance ContentModule → PushModule.
  *
  * Ciblage par média (tranche 2) : si l'event porte une `key` (clé média), on
- * envoie aux appareils qui SUIVENT ce média et à ceux qui ne suivent aucun
- * média (abonnement global). Sans clé : diffusion globale.
+ * n'envoie qu'aux appareils qui SUIVENT ce média. Sans clé : diffusion globale.
  */
 @Injectable()
 export class PushBroadcastListener {
