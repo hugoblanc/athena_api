@@ -55,6 +55,7 @@
     "geoip-lite": "^1.4.10",
     "html-entities": "^1.2.1",
     "ioredis": "^5.2.1",
+    "jpeg-js": "^0.4.4",
     "microsoft-cognitiveservices-speech-sdk": "^1.47.0",
     "mime": "^4.1.0",
     "pg": "^8.16.3",

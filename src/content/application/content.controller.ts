@@ -15,6 +15,7 @@ import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { Public } from '../../auth/infrastructure/decorators';
 import { MaintenanceKeyGuard } from '../../auth/infrastructure/maintenance-key.guard';
 import { ContentOgService } from '../og/content-og.service';
+import { CONTENT_OG_CONTENT_TYPE } from '../og/content-og-image.service';
 import { RequestedPageValueType } from '../../core/page-number.value-type';
 import { ExtractSpeechForContentCommand } from './commands/extract-speech-for-content.command';
 import { GenerateMissingAudiosCommand } from './commands/generate-missing-audios.command';
@@ -87,6 +88,8 @@ export class ContentController {
    * Image Open Graph (1200x630) brandée du contenu. Servie depuis le cache
    * (volume) ou générée à la volée au premier accès (premier partage/crawl).
    * Cache HTTP long côté CDN/navigateur.
+   * Le chemin garde `.png` (référencé par la PWA et les aperçus déjà partagés),
+   * mais le contenu est du JPEG : les crawlers se fient au Content-Type.
    */
   @Get(':key/:contentId/og.png')
   async getOgImage(
@@ -94,17 +97,17 @@ export class ContentController {
     @Param('contentId') contentId: string,
     @Res() res: Response,
   ): Promise<void> {
-    const png = await this.contentOgService.getOrGenerate(key, contentId);
-    if (!png) {
+    const image = await this.contentOgService.getOrGenerate(key, contentId);
+    if (!image) {
       res.status(HttpStatus.NOT_FOUND).send('OG image not available');
       return;
     }
     res.set({
-      'Content-Type': 'image/png',
+      'Content-Type': CONTENT_OG_CONTENT_TYPE,
       'Cache-Control':
         'public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400',
     });
-    res.send(png);
+    res.send(image);
   }
 
   @Get('get-audio-content-url-by-id/:id')

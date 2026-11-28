@@ -60,9 +60,9 @@ export class ContentOgService {
     }
     if (!data) return null;
 
-    let png: Buffer;
+    let image: Buffer;
     try {
-      png = await this.imageService.generate({
+      image = await this.imageService.generate({
         title: data.title,
         mediaTitle: data.mediaTitle,
         mediaType: data.mediaType,
@@ -73,8 +73,8 @@ export class ContentOgService {
       this.logger.error(`OG impossible à générer pour ${key}/${contentId}: ${err}`);
       return null;
     }
-    await this.storage.write(key, contentId, png);
-    this.logger.log(`OG générée: contenu ${key}/${contentId}`);
-    return png;
+    await this.storage.write(key, contentId, image);
+    this.logger.log(`OG générée: contenu ${key}/${contentId} (${image.length} octets)`);
+    return image;
   }
 }

@@ -16,8 +16,15 @@ import { join } from 'path';
 export interface ContentOgStorage {
   has(key: string, contentId: string): Promise<boolean>;
   read(key: string, contentId: string): Promise<Buffer | null>;
-  write(key: string, contentId: string, png: Buffer): Promise<void>;
+  write(key: string, contentId: string, image: Buffer): Promise<void>;
 }
+
+/**
+ * Version du format en cache. À incrémenter quand le rendu change : les anciens
+ * fichiers (`content-<key>-<id>.png`, PNG lourds) ne sont plus lus, sans rien effacer.
+ * v2 = JPEG q80.
+ */
+const CACHE_VERSION = 'v2';
 
 const STORAGE_DIR =
   process.env.OG_STORAGE_DIR?.replace(/\/$/, '') ||
@@ -29,10 +36,10 @@ export class VolumeContentOgStorage implements ContentOgStorage {
   private readonly dir = STORAGE_DIR;
   private ensured = false;
 
-  /** (clé média, contentId) -> nom de fichier sûr. */
-  private fileFor(key: string, contentId: string): string {
+  /** (clé média, contentId) -> nom de fichier sûr et versionné. */
+  fileFor(key: string, contentId: string): string {
     const safe = `${key}-${contentId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-    return join(this.dir, `content-${safe}.png`);
+    return join(this.dir, `content-${CACHE_VERSION}-${safe}.jpg`);
   }
 
   private async ensureDir(): Promise<void> {
@@ -59,9 +66,9 @@ export class VolumeContentOgStorage implements ContentOgStorage {
     }
   }
 
-  async write(key: string, contentId: string, png: Buffer): Promise<void> {
+  async write(key: string, contentId: string, image: Buffer): Promise<void> {
     await this.ensureDir();
-    await writeFile(this.fileFor(key, contentId), png);
+    await writeFile(this.fileFor(key, contentId), image);
   }
 }
 
