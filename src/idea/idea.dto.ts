@@ -1,3 +1,4 @@
+// tslint:disable:max-classes-per-file
 import { Idea } from '@prisma/client';
 import {
   IsArray,
@@ -5,12 +6,14 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  MinLength,
 } from 'class-validator';
 
 /** Corps de création d'une idée (POST /issues). */
 export class CreateIdeaDto {
   @IsString()
   @IsNotEmpty()
+  @MinLength(3)
   @MaxLength(200)
   title: string;
 
@@ -73,8 +76,10 @@ export interface CommentDto {
     displayName: string | null;
     photoUrl: string | null;
   };
-  /** true si le commentaire appartient à l'utilisateur courant (requête authentifiée).
-   *  Absent en lecture anonyme → pilote l'affichage du bouton « supprimer ». */
+  /**
+   * true si le commentaire appartient à l'utilisateur courant (requête authentifiée).
+   * Absent en lecture anonyme → pilote l'affichage du bouton « supprimer ».
+   */
   isMine?: boolean;
 }
 
