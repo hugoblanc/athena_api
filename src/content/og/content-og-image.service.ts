@@ -128,18 +128,32 @@ export class ContentOgImageService {
       ? await this.fetchAsDataUri(input.imageUrl)
       : null;
 
-    const element = this.buildCard(input, thumb);
-    const svg = await satori(element as any, {
-      width: OG_WIDTH,
-      height: OG_HEIGHT,
-      fonts: this.fonts,
-    });
+    let svg: string;
+    try {
+      svg = await this.renderSvg(input, thumb);
+    } catch (err) {
+      if (!thumb) {
+        throw err;
+      }
+      // Miniature que satori ne sait pas décoder (ex. bonpote : « a is not
+      // iterable ») : repli typographique plein cadre plutôt qu'une erreur 500.
+      this.logger.warn(`Miniature OG ignorée (${input.imageUrl}): ${err}`);
+      svg = await this.renderSvg(input, null);
+    }
 
     const resvg = new Resvg(svg, {
       fitTo: { mode: 'width', value: OG_WIDTH },
       font: { loadSystemFonts: false },
     });
     return Buffer.from(resvg.render().asPng());
+  }
+
+  private renderSvg(input: ContentOgInput, thumb: string | null): Promise<string> {
+    return satori(this.buildCard(input, thumb) as any, {
+      width: OG_WIDTH,
+      height: OG_HEIGHT,
+      fonts: this.fonts,
+    });
   }
 
   private buildCard(input: ContentOgInput, thumb: string | null): SatoriNode {

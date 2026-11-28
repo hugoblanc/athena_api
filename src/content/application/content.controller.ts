@@ -119,7 +119,7 @@ export class ContentController {
 
 
   @Get('/:id')
-  getById(@Param('id') id: number) {
+  getById(@Param('id', ParseIntPipe) id: number) {
     return this.contentService.findById(id);
   }
 

@@ -60,12 +60,19 @@ export class ContentOgService {
     }
     if (!data) return null;
 
-    const png = await this.imageService.generate({
-      title: data.title,
-      mediaTitle: data.mediaTitle,
-      mediaType: data.mediaType,
-      imageUrl: data.image?.url ?? null,
-    });
+    let png: Buffer;
+    try {
+      png = await this.imageService.generate({
+        title: data.title,
+        mediaTitle: data.mediaTitle,
+        mediaType: data.mediaType,
+        imageUrl: data.image?.url ?? null,
+      });
+    } catch (err) {
+      // Dernier filet : pas d'OG (404 côté contrôleur) plutôt qu'une 500.
+      this.logger.error(`OG impossible à générer pour ${key}/${contentId}: ${err}`);
+      return null;
+    }
     await this.storage.write(key, contentId, png);
     this.logger.log(`OG générée: contenu ${key}/${contentId}`);
     return png;
