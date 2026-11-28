@@ -10,8 +10,9 @@ export class GetPodcastByIdHandler implements IQueryHandler<GetPodcastByIdQuery>
   async execute(query: GetPodcastByIdQuery) {
     const { id } = query;
 
-    const podcast = await this.prisma.podcast.findUnique({
-      where: { id },
+    // Un podcast en échec (status 'failed') n'a pas d'audio : invisible côté clients.
+    const podcast = await this.prisma.podcast.findFirst({
+      where: { id, status: 'completed' },
       include: {
         content: {
           include: {

@@ -4,12 +4,15 @@ import { PrismaService } from '../../infrastructure/prisma.service';
 import { GenerateMissingPodcastsCommand } from './generate-missing-podcasts.command';
 import { GeneratePodcastForContentCommand } from './generate-podcast-for-content.command';
 import { CommandBus } from '@nestjs/cqrs';
+import { isGeminiCreditsExhaustedError } from '../providers/gemini-credits';
 
 interface GenerateMissingPodcastsResult {
   processed: number;
   succeeded: number;
   failed: number;
-  errors: Array<{ contentId: number; error: string }>;
+  errors: { contentId: number; error: string }[];
+  /** true si le lot a été interrompu par un crédit Gemini épuisé (402). */
+  stoppedOnCreditsExhausted?: boolean;
 }
 
 @CommandHandler(GenerateMissingPodcastsCommand)
@@ -31,7 +34,8 @@ export class GenerateMissingPodcastsHandler implements ICommandHandler<GenerateM
         plainText: {
           not: null,
         },
-        podcast: null,
+        // Sans podcast, ou dont la génération précédente a échoué (retentée).
+        OR: [{ podcast: null }, { podcast: { is: { status: 'failed' } } }],
       },
       select: {
         id: true,
@@ -66,6 +70,11 @@ export class GenerateMissingPodcastsHandler implements ICommandHandler<GenerateM
         const errorMessage = error.message || 'Unknown error';
         result.errors.push({ contentId: content.id, error: errorMessage });
         this.logger.warn(`✗ Failed to generate podcast for content ${content.id}: ${errorMessage}`);
+        if (isGeminiCreditsExhaustedError(error)) {
+          result.stoppedOnCreditsExhausted = true;
+          this.logger.error('Batch STOPPED: Gemini prepayment credits depleted (402). Recharge AI Studio credits then retry.');
+          break;
+        }
       }
     }
 
