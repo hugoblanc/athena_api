@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { empty, forkJoin, from, Observable, of } from 'rxjs';
 import { catchError, filter, flatMap, map, mergeMap, tap } from 'rxjs/operators';
-import { Repository } from 'typeorm';
+import { Between, MoreThanOrEqual, Repository } from 'typeorm';
 import { YoutubeFeed } from '../../core/configuration/pubsubhub/youtube-feed';
 import { Page } from '../../core/page';
 import { RequestedPageValueType } from '../../core/page-number.value-type';
@@ -14,6 +14,7 @@ import { MetaMediaService } from '../../meta-media/meta-media.service';
 import { Post } from '../../models/post';
 import { NotificationService } from '../../providers/notification-service';
 import { PostService } from '../../providers/post-service';
+import { isQuietHours, lastQuietWindow } from '../../providers/quiet-hours';
 import { Content } from '../domain/content.entity';
 import { YoutubeService } from './youtube/youtube.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -22,6 +23,12 @@ import { PostsCreatedEvent } from './events/posts-created.event';
 @Injectable()
 export class ContentService {
   private static PAGER_SIZE = 10;
+  /** Une vidéo plus ancienne n'est pas notifiée (rattrapage du flux au premier passage). */
+  static readonly VIDEO_NOTIFICATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  /** Au-delà, on considère que c'est un rattrapage de masse et on ne notifie pas (même règle que WordPress). */
+  static readonly MAX_NOTIFICATIONS_PER_BATCH = 5;
+  /** Reprise de 8h02 : un contenu publié plus de 24 h avant la plage n'est pas repris. */
+  static readonly QUIET_HOURS_MAX_PUBLICATION_AGE_MS = 24 * 60 * 60 * 1000;
 
   private readonly logger = new Logger(ContentService.name);
   constructor(
@@ -35,38 +42,27 @@ export class ContentService {
   ) {}
 
   /**
-   * Cette method permet d'envoyer une notification basé sur un contenu
-   * @param content Le contenu utilisé pour créer la notification
+   * Notification d'une nouvelle vidéo (FCM + web push).
+   * Si le contenu a été INGÉRÉ pendant la plage silencieuse (22h-8h02 Paris),
+   * rien n'est envoyé : le cron de 8h02 (`sendQuietHoursDeferredNotifications`)
+   * s'en charge, avec le même critère (`content.createdAt`).
    */
   sendVideoNotification(content: Content) {
-    const messages = NotificationService.createMessage(
-      'Nouvelle vidéo de ' + content.metaMedia.title,
-      content.title,
-      content.metaMedia.key,
-      content.id.toString(),
-      undefined,
-      content.image?.url,
-    );
-
-    this.notificationService.sendMessage(messages);
-
-    // Web push (PWA) en plus de FCM : diffusion globale aux abonnés navigateur.
-    // Découplé via event (listener dans PushModule) pour éviter un couplage dur.
-    this.eventEmitter.emit('webpush.broadcast', {
-      title: 'Nouvelle vidéo de ' + content.metaMedia.title,
-      body: FormatService.stripTags(content.title),
-      key: content.metaMedia.key,
-      id: content.id,
-      image: content.image?.url,
-    });
+    if (this.deferDuringQuietHours(content.contentId, content.createdAt)) {
+      return;
+    }
+    this.dispatchVideoNotification(content);
   }
 
-  sendPostNotification(post: Post) {
-    const message = post.toNotification();
-    this.notificationService.sendMessage(message);
+  /** @param ingestedAt `createdAt` du contenu sauvegardé pour ce post. */
+  sendPostNotification(post: Post, ingestedAt?: Date) {
+    if (this.deferDuringQuietHours(String(post.id), ingestedAt)) {
+      return;
+    }
+    this.notificationService.sendMessage(post.toNotification());
 
     if (post.metaMedia) {
-      this.eventEmitter.emit('webpush.broadcast', {
+      this.emitWebPush({
         title: 'Nouvel article par ' + post.metaMedia.title,
         body: FormatService.stripTags(post.getTitle()),
         key: post.metaMedia.key,
@@ -74,6 +70,112 @@ export class ContentService {
         image: post.image?.url,
       });
     }
+  }
+
+  /**
+   * Cron de 8h02 (Paris) : envoie les notifications des contenus INGÉRÉS
+   * pendant la plage silencieuse qui vient de se terminer, critère identique
+   * au report (`createdAt`) : ni perte ni doublon. Sans état en mémoire, donc
+   * insensible aux redémarrages.
+   *
+   * Garde-fou `publishedAt` : la migration qui a ajouté `createdAt` l'a rempli
+   * avec la date de migration pour tout l'historique. Si elle tourne la nuit,
+   * on ne renvoie pas les anciens contenus : seuls ceux publiés dans les 24 h
+   * avant la plage sont repris.
+   * Au-delà de 5 contenus dans la nuit, seuls les 5 derniers ingérés partent.
+   */
+  async sendQuietHoursDeferredNotifications(now: Date = new Date()): Promise<void> {
+    const window = lastQuietWindow(now);
+    const contents = await this.contentRepository.find({
+      relations: { metaMedia: true, image: true },
+      where: {
+        createdAt: Between(window.start, new Date(window.end.getTime() - 1)),
+        publishedAt: MoreThanOrEqual(
+          new Date(window.start.getTime() - ContentService.QUIET_HOURS_MAX_PUBLICATION_AGE_MS),
+        ),
+      },
+      order: { id: 'DESC' },
+    });
+
+    const toSend = contents
+      .filter(c => c.metaMedia != null)
+      .slice(0, ContentService.MAX_NOTIFICATIONS_PER_BATCH);
+
+    this.logger.log(
+      `Quiet hours - ${contents.length} contenu(s) ingéré(s) pendant la nuit, ${toSend.length} notifié(s)`,
+    );
+
+    for (const content of toSend) {
+      if (content.contentType === MetaMediaType.YOUTUBE) {
+        this.dispatchVideoNotification(content);
+      } else {
+        this.dispatchArticleNotification(content);
+      }
+    }
+  }
+
+  private deferDuringQuietHours(contentId: string, ingestedAt?: Date): boolean {
+    if (!isQuietHours(ingestedAt ?? new Date())) {
+      return false;
+    }
+    this.logger.log(`Quiet hours - notification de ${contentId} reportée à 8h02`);
+    return true;
+  }
+
+  private dispatchVideoNotification(content: Content) {
+    const title = 'Nouvelle vidéo de ' + content.metaMedia.title;
+    this.notificationService.sendMessage(
+      NotificationService.createMessage(
+        title,
+        content.title,
+        content.metaMedia.key,
+        content.id.toString(),
+        undefined,
+        content.image?.url,
+      ),
+    );
+    this.emitWebPush({
+      title,
+      body: FormatService.stripTags(content.title),
+      key: content.metaMedia.key,
+      id: content.id,
+      image: content.image?.url,
+    });
+  }
+
+  /**
+   * Notification d'article reconstruite depuis le Content (cron de 8h02). Même
+   * forme et mêmes conditions de catégorie que `Post.toNotification`
+   * (id = id WordPress). Contenu ingéré avant le stockage des catégories :
+   * topic du média seul, comme avant.
+   */
+  private dispatchArticleNotification(content: Content) {
+    const title = 'Nouvel article par ' + content.metaMedia.title;
+    this.notificationService.sendMessage(
+      NotificationService.createMessage(
+        title,
+        content.title,
+        content.metaMedia.key,
+        content.contentId,
+        NotificationService.conditionsForArticle(content.metaMedia.key, content.categories),
+        content.image?.url,
+      ),
+    );
+    this.emitWebPush({
+      title,
+      body: FormatService.stripTags(content.title),
+      key: content.metaMedia.key,
+      id: content.contentId,
+      image: content.image?.url,
+    });
+  }
+
+  /**
+   * Web push (PWA) en plus de FCM. Découplé via event (listener dans
+   * PushModule) pour éviter un couplage dur.
+   */
+  private emitWebPush(payload: { title: string; body: string; key: string; id: string | number; image?: string }) {
+    this.eventEmitter.emit('webpush.broadcast', payload);
   }
 
   /**
@@ -126,7 +228,7 @@ export class ContentService {
             break;
           default:
             this.logger.error(
-              "Ce type de meta media n'est pas géré par la méthode d'initialisation",
+              'Ce type de meta media n\'est pas géré par la méthode d\'initialisation',
             );
             break;
         }
@@ -158,7 +260,7 @@ export class ContentService {
           return of([]);
         }),
       )
-      .subscribe((postContents: Array<{ content: Content; post: Post }>) => {
+      .subscribe((postContents: { content: Content; post: Post }[]) => {
         if (postContents.length > 0) {
           this.logger.log('Polling - success');
           postContents.forEach(pC =>
@@ -168,6 +270,62 @@ export class ContentService {
           this.logger.log('Polling - success - No content');
         }
       });
+  }
+
+  /**
+   * Ingestion YouTube par polling du flux Atom public de chaque chaîne.
+   * Déduplication par `contentId` (id de vidéo), puis même notification que le
+   * chemin PubSubHubbub (`sendVideoNotification` : FCM + web push).
+   */
+  public async pollingYoutubeContent(): Promise<void> {
+    const metaMedias = await this.metaMediaService.findByType(
+      MetaMediaType.YOUTUBE,
+    );
+
+    for (const metaMedia of metaMedias) {
+      try {
+        const contents = await this.youtubeService.getLatestContentFromAtomFeed(
+          metaMedia,
+        );
+        const created = await this.saveNewContents(contents);
+        const toNotify = ContentService.selectVideosToNotify(created, new Date());
+        toNotify.forEach(content => this.sendVideoNotification(content));
+        this.logger.log(
+          `Youtube polling - ${metaMedia.key}: ${created.length} nouvelle(s) vidéo(s), ${toNotify.length} notifiée(s)`,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Youtube polling failed for metaMedia: ${metaMedia.key}`,
+          error?.message,
+        );
+      }
+    }
+  }
+
+  /** Sauvegarde uniquement les contenus absents en base (dédup par contentId). */
+  async saveNewContents(contents: Content[]): Promise<Content[]> {
+    const created: Content[] = [];
+    for (const content of contents) {
+      const existing = await this.findByContentId(content.contentId);
+      if (existing == null) {
+        created.push(await this.save(content));
+      }
+    }
+    return created;
+  }
+
+  /**
+   * Vidéos à notifier parmi celles qui viennent d'être créées : seulement les
+   * récentes (le flux contient les 15 dernières vidéos), et rien si le lot est
+   * un rattrapage de masse.
+   */
+  static selectVideosToNotify(created: Content[], now: Date): Content[] {
+    const fresh = created.filter(
+      c =>
+        now.getTime() - new Date(c.publishedAt).getTime() <=
+        ContentService.VIDEO_NOTIFICATION_MAX_AGE_MS,
+    );
+    return fresh.length < ContentService.MAX_NOTIFICATIONS_PER_BATCH ? fresh : [];
   }
 
   public async dealWithAtomFeed(feed: YoutubeFeed) {
@@ -348,8 +506,8 @@ export class ContentService {
     // Conversion de la promise en observable
     return from(this.findByContentId(post.id.toString())).pipe(
       // SI non on le sauvegarde après conversion du post en content
-      mergeMap(content => {
-        if (content == null) {
+      mergeMap(existing => {
+        if (existing == null) {
           return from(
             this.save(this.postService.convertPostToContent(post)),
           ).pipe(map((content: Content) => ({ content, post })));
@@ -363,9 +521,10 @@ export class ContentService {
   private postCreationSideEffects(
     postContents: { content: Content; post: Post }[],
   ): void {
-    const max_notification_to_send = 5;
-    if (postContents.length < max_notification_to_send) {
-      postContents.forEach(pC => this.sendPostNotification(pC.post));
+    if (postContents.length < ContentService.MAX_NOTIFICATIONS_PER_BATCH) {
+      postContents.forEach(pC =>
+        this.sendPostNotification(pC.post, pC.content.createdAt),
+      );
     }
 
     const ids = postContents.map(pC => pC.content.id);

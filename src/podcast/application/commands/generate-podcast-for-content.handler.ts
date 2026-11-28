@@ -28,8 +28,8 @@ export class GeneratePodcastForContentHandler implements ICommandHandler<Generat
       throw new NotFoundException(`Content with id ${id} not found`);
     }
 
-    // 2. Vérifier que le podcast n'existe pas déjà
-    if (content.podcast) {
+    // 2. Vérifier que le podcast n'existe pas déjà (un échec précédent peut être retenté)
+    if (content.podcast && content.podcast.status !== 'failed') {
       throw new ConflictException(`Podcast already exists for content ${id}`);
     }
 
@@ -46,22 +46,44 @@ export class GeneratePodcastForContentHandler implements ICommandHandler<Generat
 
     this.logger.log(`Generating podcast for content ${id} (${textLength} chars)`);
 
-    // 5. Générer le podcast
-    const result = await this.podcastGeneratorService.generatePodcastFromContent(content as any);
+    // 5. Générer le podcast ; un échec est persisté (status 'failed') pour être visible et retenté
+    let result;
+    try {
+      result = await this.podcastGeneratorService.generatePodcastFromContent(content as any);
+    } catch (error) {
+      await this.persistFailure(content.id, error);
+      throw error;
+    }
 
-    // 6. Sauvegarder en base avec Prisma
-    const podcast = await this.prisma.podcast.create({
-      data: {
-        contentId: content.id,
-        dialogueText: result.dialogueText,
-        audioUrl: result.audioUrl,
-        duration: result.duration,
-        status: 'completed',
-      },
+    // 6. Sauvegarder en base avec Prisma (remplace un éventuel échec précédent)
+    const data = {
+      dialogueText: result.dialogueText,
+      audioUrl: result.audioUrl,
+      duration: result.duration,
+      status: 'completed',
+      errorMessage: null,
+    };
+    const podcast = await this.prisma.podcast.upsert({
+      where: { contentId: content.id },
+      create: { contentId: content.id, ...data },
+      update: data,
     });
 
     this.logger.log(`Podcast created for content ${id}: ${podcast.audioUrl}`);
 
     return podcast;
+  }
+
+  private async persistFailure(contentId: number, error: any): Promise<void> {
+    const errorMessage = String(error?.message ?? error).slice(0, 2000);
+    try {
+      await this.prisma.podcast.upsert({
+        where: { contentId },
+        create: { contentId, dialogueText: '', audioUrl: '', status: 'failed', errorMessage },
+        update: { status: 'failed', errorMessage },
+      });
+    } catch (persistError) {
+      this.logger.error(`Could not persist podcast failure for content ${contentId}: ${persistError?.message}`);
+    }
   }
 }

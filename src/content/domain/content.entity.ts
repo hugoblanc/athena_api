@@ -7,6 +7,7 @@ import {
   OneToMany,
   PrimaryGeneratedColumn,
   Index,
+  CreateDateColumn,
 } from 'typeorm';
 import { MetaMedia } from '../../meta-media/meta-media.entity';
 import { Image } from './image.entity';
@@ -41,6 +42,14 @@ export class Content {
 
   @Column({ type: 'timestamp' })
   publishedAt: Date;
+
+  /** Catégories WordPress (ids) : conditions FCM de la reprise de 8h02. null = inconnues. */
+  @Column('int', { array: true, nullable: true })
+  categories: number[] | null;
+
+  /** Date d'ingestion (remplie par la base à l'insertion), distincte de la date de publication. */
+  @CreateDateColumn({ type: 'timestamp' })
+  createdAt: Date;
 
   @ManyToOne(
     type => MetaMedia,

@@ -91,7 +91,7 @@ export class Post implements INotifiedObject {
     if (!this.metaMedia) {
       throw new Error('Le meta media du post est null');
     }
-    const conditions = NotificationService.createConditionFromKeyAndCategories(
+    const conditions = NotificationService.conditionsForArticle(
       this.metaMedia.key,
       this.categories,
     );

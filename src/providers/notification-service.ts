@@ -103,13 +103,25 @@ export class NotificationService {
     return messages;
   }
 
+  /**
+   * Conditions FCM d'un article : topic du média, moins les catégories dont
+   * l'utilisateur s'est désabonné. Sans catégorie connue : topic seul
+   * (`createMessage` le construit quand on lui passe undefined).
+   */
+  static conditionsForArticle(key: string, categories?: number[] | null): string[] | undefined {
+    if (!Array.isArray(categories) || categories.length === 0) {
+      return undefined;
+    }
+    return NotificationService.createConditionFromKeyAndCategories(key, categories);
+  }
+
   static createConditionFromKeyAndCategories(
     key: string,
     categories?: number[],
   ) {
     if (!key) {
       throw new Error(
-        "La clé n'est pas présente pour envoyer la notification ",
+        'La clé n\'est pas présente pour envoyer la notification ',
       );
     }
 

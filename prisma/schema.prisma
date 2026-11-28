@@ -27,6 +27,12 @@ model Content {
   /// null pour les vidéos ou les contenus sans texte.
   wordCount         Int?
   publishedAt       DateTime                 @db.Timestamp(6)
+  /// Date d'ingestion dans Athena (et non de publication par le média) :
+  /// pilote le report des notifications pendant la plage silencieuse.
+  createdAt         DateTime                 @default(now()) @db.Timestamp(6)
+  /// Catégories WordPress du post (ids), pour les conditions FCM d'exclusion
+  /// par catégorie des notifications envoyées à 8h02. null = inconnues.
+  categories        Int[]
   metaMediaId       Int?
   imageId           Int?                     @unique(map: "REL_cd03caa6e34f3c76d9f1039353")
   audioId           Int?                     @unique(map: "REL_b61086a972af81f27dae9cb889")
@@ -330,6 +336,9 @@ model PushSubscription {
   p256dh    String   @db.VarChar(255)
   auth      String   @db.VarChar(255)
   userAgent String?  @db.VarChar(255)
+  /// Abonnement « tous les médias » (interrupteur des réglages, opt-in sans
+  /// média). false = seulement les médias suivis (push_follow).
+  global    Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamp(6)
 
   user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)

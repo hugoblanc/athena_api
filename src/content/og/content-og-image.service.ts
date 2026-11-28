@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import satori from 'satori';
 import { Resvg } from '@resvg/resvg-js';
+import { encode as encodeJpeg } from 'jpeg-js';
 
 /**
  * Génère l'image Open Graph (1200x630) d'un CONTENU (article WordPress ou vidéo
@@ -23,6 +24,12 @@ const BRAND = '#fc743a';
 const BG = '#0a0a0f';
 const TEXT = '#f4f4f6';
 const TEXT_DIM = '#9a9aa8';
+/**
+ * JPEG q80 plutôt que PNG : le PNG d'une carte avec photo pesait jusqu'à ~940 Ko,
+ * au-dessus de la limite d'aperçu d'environ 300 Ko de WhatsApp (limite non vérifiée).
+ */
+const JPEG_QUALITY = 80;
+export const CONTENT_OG_CONTENT_TYPE = 'image/jpeg';
 
 export interface ContentOgInput {
   title: string;
@@ -44,6 +51,19 @@ function h(
   children?: SatoriNode | SatoriNode[],
 ): SatoriNode {
   return { type, props: { style, children } };
+}
+
+/** SVG (sortie satori) -> JPEG 1200 px de large. */
+export function rasterizeToJpeg(svg: string): Buffer {
+  const rendered = new Resvg(svg, {
+    fitTo: { mode: 'width', value: OG_WIDTH },
+    font: { loadSystemFonts: false },
+  }).render();
+  // Le fond de la carte est opaque : l'absence d'alpha en JPEG ne change rien.
+  return encodeJpeg(
+    { data: rendered.pixels, width: rendered.width, height: rendered.height },
+    JPEG_QUALITY,
+  ).data;
 }
 
 @Injectable()
@@ -118,7 +138,7 @@ export class ContentOgImageService {
     }
   }
 
-  /** Génère le PNG OG d'un contenu. */
+  /** Génère l'image OG d'un contenu, en JPEG (cf. CONTENT_OG_CONTENT_TYPE). */
   async generate(input: ContentOgInput): Promise<Buffer> {
     if (!this.fontsReady) {
       throw new Error('Polices OG non chargées');
@@ -128,18 +148,28 @@ export class ContentOgImageService {
       ? await this.fetchAsDataUri(input.imageUrl)
       : null;
 
-    const element = this.buildCard(input, thumb);
-    const svg = await satori(element as any, {
+    let svg: string;
+    try {
+      svg = await this.renderSvg(input, thumb);
+    } catch (err) {
+      if (!thumb) {
+        throw err;
+      }
+      // Miniature que satori ne sait pas décoder (ex. bonpote : « a is not
+      // iterable ») : repli typographique plein cadre plutôt qu'une erreur 500.
+      this.logger.warn(`Miniature OG ignorée (${input.imageUrl}): ${err}`);
+      svg = await this.renderSvg(input, null);
+    }
+
+    return rasterizeToJpeg(svg);
+  }
+
+  private renderSvg(input: ContentOgInput, thumb: string | null): Promise<string> {
+    return satori(this.buildCard(input, thumb) as any, {
       width: OG_WIDTH,
       height: OG_HEIGHT,
       fonts: this.fonts,
     });
-
-    const resvg = new Resvg(svg, {
-      fitTo: { mode: 'width', value: OG_WIDTH },
-      font: { loadSystemFonts: false },
-    });
-    return Buffer.from(resvg.render().asPng());
   }
 
   private buildCard(input: ContentOgInput, thumb: string | null): SatoriNode {

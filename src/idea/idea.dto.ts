@@ -1,3 +1,4 @@
+// tslint:disable:max-classes-per-file
 import { Idea } from '@prisma/client';
 import {
   IsArray,
@@ -6,9 +7,12 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 
 /** Corps de création d'une idée (POST /issues). */
 export class CreateIdeaDto {
+  /** Trimé avant validation : un titre fait d'espaces est refusé, comme dans la PWA. */
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
   @MaxLength(200)
@@ -73,8 +77,10 @@ export interface CommentDto {
     displayName: string | null;
     photoUrl: string | null;
   };
-  /** true si le commentaire appartient à l'utilisateur courant (requête authentifiée).
-   *  Absent en lecture anonyme → pilote l'affichage du bouton « supprimer ». */
+  /**
+   * true si le commentaire appartient à l'utilisateur courant (requête authentifiée).
+   * Absent en lecture anonyme → pilote l'affichage du bouton « supprimer ».
+   */
   isMine?: boolean;
 }
 

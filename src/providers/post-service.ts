@@ -78,6 +78,7 @@ export class PostService {
       description,
       plainText,
       wordCount: PostService.countWords(plainText),
+      categories: Array.isArray(post.categories) ? post.categories : null,
       publishedAt: new Date(post.date),
       image: post.image,
       metaMedia: post.metaMedia,
