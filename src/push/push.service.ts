@@ -115,10 +115,16 @@ export class PushService implements OnModuleInit {
     return sub?.follows.map((f) => f.mediaKey) ?? [];
   }
 
-  /** Diffuse aux appareils qui SUIVENT ce média (ciblage tranche 2). */
+  /**
+   * Diffuse aux appareils qui SUIVENT ce média, et à ceux qui ne suivent aucun
+   * média précis (abonnement global « Activer les notifications ») : ceux-là
+   * reçoivent tous les médias, comme sur le natif.
+   */
   async sendToMediaFollowers(mediaKey: string, payload: PushPayload) {
     const subs = await this.prisma.pushSubscription.findMany({
-      where: { follows: { some: { mediaKey } } },
+      where: {
+        OR: [{ follows: { some: { mediaKey } } }, { follows: { none: {} } }],
+      },
     });
     if (subs.length === 0) return;
     await this.send(subs, payload);
